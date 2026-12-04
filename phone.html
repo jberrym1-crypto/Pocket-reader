@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pocket Reader — Phone Library</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#080808;color:white;font:17px/1.45 system-ui,Arial,sans-serif}main{max-width:680px;margin:auto;padding:20px}h1{margin:0;font-size:27px}h2{font-size:20px}p,small{color:#bbb}section{border:1px solid #444;border-radius:14px;padding:18px;margin-top:18px}input,button{font:inherit;border-radius:8px;padding:12px;margin:5px 0}input{background:#171717;color:white;border:1px solid #777;width:100%}button{background:white;color:black;border:0;font-weight:700;margin-right:6px}button.alt{background:#333;color:white;border:1px solid #777}button:disabled{opacity:.5}#status{white-space:pre-wrap;color:#ffd78c}article{padding:14px 0;border-bottom:1px solid #333}article:last-child{border:0}.row{display:flex;gap:8px;flex-wrap:wrap}.hidden{display:none}#preview{white-space:pre-wrap;line-height:1.55;font-size:24px;min-height:140px;overflow-wrap:anywhere}#progress{font-size:14px;color:#bbb}
+</style></head><body><main><h1>Pocket Reader</h1><p>Phone library • Private Supabase storage • PDF text extraction</p>
+<section id="auth"><h2>Sign in</h2><label>Email<input id="email" type="email" autocomplete="email"></label><label>Password<input id="password" type="password" autocomplete="current-password"></label><div class="row"><button id="signin">Sign in</button><button id="signup" class="alt">Create account</button><button id="reset" class="alt">Reset password</button></div><small>Use a new Pocket Reader login. Never enter your Supabase database password here. If you sign up, confirm your email before signing in.</small></section>
+<section id="library" class="hidden"><div class="row" style="justify-content:space-between"><h2>My books</h2><button id="signout" class="alt">Sign out</button></div><label>Choose a text-based PDF<input type="file" accept=".pdf,application/pdf" id="pdf"></label><button id="upload">Extract text and save privately</button><p>PDF text is extracted on your phone; the original PDF is not uploaded. Scanned/image-only PDFs need OCR and are not supported here. Very large books may exceed the free database's per-request limits.</p><div id="books"></div></section>
+<section id="reader" class="hidden"><button id="close" class="alt">← Library</button><h2 id="title"></h2><div id="progress"></div><p id="preview"></p><div class="row"><button id="previous" class="alt">← Previous</button><button id="next">Next →</button></div><label>Lines per screen <select id="lines"><option>3</option><option>4</option><option selected>5</option></select></label></section>
+<p id="status" role="status"></p></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+(function(){
+"use strict";
+const URL="https://ixohnfsahdpprydrauje.supabase.co";
+const KEY="sb_publishable_mz2G-8lNf1ur48bWckPK3w_JxkAQfzO";
+const $=id=>document.getElementById(id);
+const status=message=>$("status").textContent=message;
+if(!window.supabase||!window.pdfjsLib){status("A required library could not load. Check your internet connection.");return}
+const db=window.supabase.createClient(URL,KEY);
+pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+let current=null, chunks=[],cursor=0;
+async function refresh(){
+ const {data:{session}}=await db.auth.getSession();
+ $("auth").classList.toggle("hidden",!!session);
+ $("library").classList.toggle("hidden",!session);
+ if(!session){$("reader").classList.add("hidden");return}
+ const {data,error}=await db.from("books").select("id,title,reading_position,created_at").order("created_at",{ascending:false});
+ if(error){status("Could not load books: "+error.message);return}
+ $("books").replaceChildren();
+ if(!data.length){$("books").textContent="No books yet. Choose a PDF above.";return}
+ data.forEach(book=>{
+  const a=document.createElement("article"),label=document.createElement("strong"),btn=document.createElement("button"),del=document.createElement("button");
+  label.textContent=book.title;btn.textContent="Read";del.textContent="Delete";del.className="alt";
+  btn.onclick=()=>openBook(book.id);
+  del.onclick=async()=>{if(!confirm("Delete this book?"))return;const {error}=await db.from("books").delete().eq("id",book.id);if(error)status(error.message);else refresh()};
+  a.append(label,document.createElement("br"),btn,del);$("books").append(a);
+ });
+}
+async function auth(mode){
+ const email=$("email").value.trim(),password=$("password").value;
+ if(!email){status("Enter your email.");return}
+ let result;
+ if(mode==="signup"){if(password.length<6){status("Choose a password of at least six characters.");return}result=await db.auth.signUp({email,password})}
+ else if(mode==="signin"){result=await db.auth.signInWithPassword({email,password})}
+ else result=await db.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname});
+ if(result.error){status(result.error.message);return}
+ status(mode==="signup"?"Account created. Check your email for confirmation, then sign in.":mode==="reset"?"Password reset email requested.":"Signed in.");
+ await refresh();
+}
+$("signin").onclick=()=>auth("signin");$("signup").onclick=()=>auth("signup");$("reset").onclick=()=>auth("reset");
+$("signout").onclick=async()=>{await db.auth.signOut();status("Signed out.");refresh()};
+function extractRows(items){
+ let rows=[];
+ for(const item of items){if(!item.str||!item.str.trim())continue;let y=Math.round(item.transform[5]);let row=rows.find(r=>Math.abs(r.y-y)<3);if(!row){row={y,items:[]};rows.push(row)}row.items.push({x:item.transform[4],str:item.str.trim()})}
+ return rows.sort((a,b)=>b.y-a.y).map(r=>r.items.sort((a,b)=>a.x-b.x).map(i=>i.str).join(" ").trim()).filter(Boolean);
+}
+$("upload").onclick=async()=>{
+ const file=$("pdf").files[0];if(!file){status("Choose a PDF first.");return}
+ $("upload").disabled=true;status("Extracting PDF text. This may take a moment...");
+ try{
+  const {data:{user}}=await db.auth.getUser();if(!user)throw Error("Sign in first.");
+  const doc=await pdfjsLib.getDocument({data:new Uint8Array(await file.arrayBuffer())}).promise;
+  const lines=[];
+  for(let i=1;i<=doc.numPages;i++){const page=await doc.getPage(i);const content=await page.getTextContent();lines.push(...extractRows(content.items));if(i%20===0)status("Reading page "+i+" of "+doc.numPages)}
+  if(!lines.length)throw Error("This PDF contains no selectable text. It may be scanned.");
+  const text=lines.join("\n");
+  const {error}=await db.from("books").insert({owner_id:user.id,title:file.name.replace(/\.pdf$/i,""),content:text,reading_position:0});
+  if(error)throw error;
+  status("Saved "+lines.length+" text lines privately. Your original PDF stayed on your phone.");
+  $("pdf").value="";await refresh();
+ }catch(e){status("Upload failed: "+e.message)}finally{$("upload").disabled=false}
+};
+async function openBook(id){
+ const {data,error}=await db.from("books").select("*").eq("id",id).single();
+ if(error){status(error.message);return}
+ current=data;$("title").textContent=data.title;
+ makeChunks();cursor=Math.min(chunks.length-1,Math.max(0,data.reading_position||0));draw();
+ $("reader").classList.remove("hidden");$("library").classList.add("hidden");status("");
+}
+function makeChunks(){
+ const raw=current.content.split("\n").filter(x=>x.trim());
+ const n=Number($("lines").value);chunks=[];
+ for(let i=0;i<raw.length;i+=n)chunks.push(raw.slice(i,i+n));
+ if(!chunks.length)chunks=[["No text available."]];
+}
+function draw(){$("preview").textContent=chunks[cursor].join("\n");$("progress").textContent=(cursor+1)+" / "+chunks.length}
+async function move(delta){
+ if(!current)return;cursor=Math.max(0,Math.min(chunks.length-1,cursor+delta));draw();
+ const {error}=await db.from("books").update({reading_position:cursor,updated_at:new Date().toISOString()}).eq("id",current.id);
+ if(error)status("Could not save progress: "+error.message);
+}
+$("next").onclick=()=>move(1);$("previous").onclick=()=>move(-1);
+$("lines").onchange=()=>{if(current){makeChunks();cursor=0;draw()}};
+$("close").onclick=()=>{$("reader").classList.add("hidden");$("library").classList.remove("hidden");refresh()};
+db.auth.onAuthStateChange(()=>{setTimeout(refresh,0)});refresh();
+})();
+</script></body></html>
