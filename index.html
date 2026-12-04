@@ -13,10 +13,12 @@ if(!window.supabase){msg("Cannot load the connection library. Check Wi-Fi.");ret
 db=window.supabase.createClient(U,K);
 function chunkText(text){
  var source=(text||"").replace(/\r/g,"");
- var chapterPattern=/(^|\n)\s*(Chapter\s+\d+)\b[^\n]*/gi;
+ // PDF extraction can put chapter headings in the middle of a long line.
+ // Match the heading itself only, so we do not discard following story text.
+ var chapterPattern=/\bChapter\s+(\d{1,3})\b\s*[:.\-–—]?/gi;
  var hits=[],match;
  while((match=chapterPattern.exec(source))!==null){
-   hits.push({at:match.index+match[1].length,end:chapterPattern.lastIndex,title:match[0].trim()});
+   hits.push({at:match.index,end:chapterPattern.lastIndex,title:"Chapter "+match[1]});
  }
  var pages=[];
  function addText(segment){
@@ -32,7 +34,7 @@ function chunkText(text){
  if(!hits.length){addText(source)}else{
    addText(source.slice(0,hits[0].at));
    for(var k=0;k<hits.length;k++){
-     pages.push(hits[k].title);
+     pages.push("— "+hits[k].title+" —");
      addText(source.slice(hits[k].end,k+1<hits.length?hits[k+1].at:source.length));
    }
  }
